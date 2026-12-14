@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Precipitation Card preview</title>
+<style>
+  :root {
+    --primary-text-color: #e8eaed;
+    --secondary-text-color: #9aa0a6;
+    --divider-color: rgba(255, 255, 255, 0.12);
+    --card-background-color: #1b1e23;
+    color-scheme: dark;
+  }
+  body { margin: 0; padding: 24px; background: #111317; color: var(--primary-text-color);
+    font-family: Roboto, "Segoe UI", system-ui, sans-serif; }
+  body.light { --primary-text-color: #1f2328; --secondary-text-color: #5f6368;
+    --divider-color: rgba(0,0,0,.12); --card-background-color: #fff; background: #f1f3f4; color-scheme: light; }
+  ha-card { display: block; background: var(--card-background-color); border-radius: 24px;
+    border: 1px solid var(--divider-color); }
+  .controls { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-bottom: 20px; font-size: 14px; }
+  .controls label { display: flex; gap: 6px; align-items: center; }
+  .wrap { display: flex; flex-direction: column; gap: 24px; }
+  .frame { resize: horizontal; overflow: hidden; }
+  .frame .cell { background: var(--card-background-color); border-radius: 12px; border: 1px solid var(--divider-color); overflow: hidden; }
+  .frame > span { display: block; font-size: 12px; opacity: .6; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<div class="controls" id="controls">
+  <label>Today <input type="range" id="total" min="0" max="40" step="0.1" value="5.6"><output id="totalOut"></output></label>
+  <label>Forecast <input type="range" id="forecast" min="0" max="40" step="0.5" value="0"><output id="forecastOut"></output></label>
+  <label>Rate <input type="range" id="rate" min="0" max="30" step="0.1" value="0"><output id="rateOut"></output></label>
+  <label><input type="checkbox" id="light"> Light theme</label>
+</div>
+<div class="wrap" id="wrap"></div>
+
+<script type="module">
+  import '../precipitation-card.js';
+
+  const params = new URLSearchParams(location.search);
+  const q = (k, d) => (params.has(k) ? params.get(k) : d);
+  const el = (id) => document.getElementById(id);
+  el('total').value = q('total', 5.6);
+  el('forecast').value = q('forecast', 0);
+  el('rate').value = q('rate', 0);
+  if (params.has('light')) { el('light').checked = true; document.body.classList.add('light'); }
+  if (params.has('nocontrols')) el('controls').style.display = 'none';
+
+  const st = (id, state, attrs = {}) => ({
+    entity_id: id, state: String(state), attributes: attrs,
+    last_updated: new Date(Date.now() - 2 * 60e3).toISOString(),
+    last_changed: new Date(Date.now() - 2 * 60e3).toISOString(),
+  });
+
+  // 12 hourly amounts ending now, as in the mockup
+  const HOURLY = [0.3, 0.3, 0.35, 0.45, 0.35, 0.3, 0, 0.3, 0.75, 0.2, 0.45, 0.85];
+
+  function makeHass() {
+    const total = +el('total').value, forecast = +el('forecast').value, rate = +el('rate').value;
+    const states = {
+      'sensor.gw3000c_daily_rain_piezo': st('sensor.gw3000c_daily_rain_piezo', total, { unit_of_measurement: 'mm', device_class: 'precipitation', friendly_name: 'GW3000C Daily Rain Piezo' }),
+      'sensor.gw3000c_rain_rate_piezo': st('sensor.gw3000c_rain_rate_piezo', rate, { unit_of_measurement: 'mm/h', device_class: 'precipitation_intensity' }),
+      'sensor.hillside_rain_amount_max_0': st('sensor.hillside_rain_amount_max_0', forecast, { unit_of_measurement: 'mm' }),
+      'sensor.hillside_rain_amount_min_0': st('sensor.hillside_rain_amount_min_0', Math.max(0, forecast - 4), { unit_of_measurement: 'mm' }),
+      'sensor.hillside_rain_chance_0': st('sensor.hillside_rain_chance_0', 10, { unit_of_measurement: '%' }),
+      'sensor.gw3000c_weekly_rain_piezo': st('sensor.gw3000c_weekly_rain_piezo', 14.8, { unit_of_measurement: 'mm' }),
+      'sensor.gw3000c_monthly_rain_piezo': st('sensor.gw3000c_monthly_rain_piezo', 42.1, { unit_of_measurement: 'mm' }),
+      'sensor.gw3000c_yearly_rain_piezo': st('sensor.gw3000c_yearly_rain_piezo', 382.4, { unit_of_measurement: 'mm' }),
+    };
+    return {
+      states,
+      locale: { language: 'en' },
+      entities: { 'sensor.gw3000c_daily_rain_piezo': { device_id: 'dev1' } },
+      devices: { dev1: { name: 'GW3000C' } },
+      async callWS(msg) {
+        const id = msg.statistic_ids[0];
+        const start = Date.parse(msg.start_time);
+        if (msg.period === 'day') return { [id]: [{ start, end: start + 86400e3, change: 2.4 }] };
+        if (msg.types.includes('max')) {
+          return { [id]: [{ start, end: start + 300e3, max: 4.2 }] };
+        }
+        if (msg.period === '5minute') {
+          // Spread each hourly amount over 12 five-minute rows
+          const rows = [];
+          HOURLY.forEach((v, h) => {
+            for (let m = 0; m < 12; m++) {
+              const s = start + h * 3600e3 + m * 300e3;
+              if (s > Date.now()) break;
+              rows.push({ start: s, end: s + 300e3, change: v / 12 });
+            }
+          });
+          // pretend the last rain ended two hours ago
+          return { [id]: rows.map((r) => (r.end > Date.now() - 2 * 3600e3 ? { ...r, change: 0 } : r)) };
+        }
+        return { [id]: [] };
+      },
+    };
+  }
+
+  const widths = (q('widths', '1000,600,360')).split(',').map(Number);
+  const heights = (q('heights', '')).split(',').map(Number);
+  const layout = q('layout', 'auto');
+  const variants = [
+    {},
+    {},
+    { show_week: false, show_year: false, show_footer: false },
+  ];
+  const cards = widths.map((w, i) => {
+    const frame = document.createElement('div');
+    frame.className = 'frame';
+    frame.style.width = `${w}px`;
+    const h = heights[i] || 0;
+    frame.innerHTML = `<span>${w}px${h ? ` × ${h}px` : ''}</span><div class="cell"${h ? ` style="height:${h}px"` : ''}></div>`;
+    const card = document.createElement('precipitation-card');
+    card.setConfig({
+      type: 'custom:precipitation-card',
+      entity: 'sensor.gw3000c_daily_rain_piezo',
+      rate_entity: 'sensor.gw3000c_rain_rate_piezo',
+      forecast_entity: 'sensor.hillside_rain_amount_max_0',
+      forecast_min_entity: 'sensor.hillside_rain_amount_min_0',
+      probability_entity: 'sensor.hillside_rain_chance_0',
+      week_entity: 'sensor.gw3000c_weekly_rain_piezo',
+      month_entity: 'sensor.gw3000c_monthly_rain_piezo',
+      year_entity: 'sensor.gw3000c_yearly_rain_piezo',
+      layout,
+      ...(variants[i] || {}),
+    });
+    frame.querySelector('.cell').appendChild(card);
+    el('wrap').appendChild(frame);
+    return card;
+  });
+
+  function push() {
+    el('totalOut').textContent = el('total').value;
+    el('forecastOut').textContent = el('forecast').value;
+    el('rateOut').textContent = el('rate').value;
+    const hass = makeHass();
+    cards.forEach((c) => { c.hass = hass; });
+  }
+  ['total', 'forecast', 'rate'].forEach((id) => el(id).addEventListener('input', push));
+  el('light').addEventListener('change', (e) => document.body.classList.toggle('light', e.target.checked));
+  push();
+</script>
+</body>
+</html>

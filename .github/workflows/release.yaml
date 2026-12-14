@@ -1,0 +1,30 @@
+# The card is one hand-written ES module with no dependencies, so nothing is built.
+# On release: check that VERSION in the file matches the tag, then attach the file
+# so the Marketplace installs exactly this release's copy.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    runs-on: "ubuntu-latest"
+    steps:
+      - uses: "actions/checkout@v4"
+      - name: Check VERSION matches the tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          file_version=$(sed -n "s/^const VERSION = '\(.*\)';/\1/p" precipitation-card.js)
+          if [ "v${file_version}" != "${TAG}" ] && [ "${file_version}" != "${TAG}" ]; then
+            echo "::error::precipitation-card.js has VERSION ${file_version}, release tag is ${TAG}"
+            exit 1
+          fi
+      - name: Attach precipitation-card.js
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" precipitation-card.js --clobber
